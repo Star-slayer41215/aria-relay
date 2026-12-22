@@ -1,0 +1,12 @@
+name = "aria-relay"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[durable_objects]
+bindings = [
+  { name = "ARIA_ROOMS", class_name = "AriaRelayRoom" }
+]
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["AriaRelayRoom"]
