@@ -45,9 +45,10 @@ Open this URL in your phone browser:
 ```text
 https://deploy.workers.cloudflare.com/?url=https://github.com/Star-slayer41215/aria-relay
 ```
-1. Sign in to your free Cloudflare account (no credit card required).
-2. Tap **Create and Deploy** — Cloudflare automatically reads `wrangler.toml`, provisions the free SQLite `AriaRelayRoom` Durable Object, and deploys the Worker.
-3. Copy your printed `https://aria-relay.<your-subdomain>.workers.dev` URL.
+1. Sign in to your **free** Cloudflare account (**no credit card / billing info**).
+2. Connect your **GitHub** account and turn **ON** **`Create private Git repository`** so your copy stays private (you don't need a public repo).
+3. Tap **Create and Deploy** — Cloudflare automatically reads `wrangler.toml`, provisions the free SQLite `AriaRelayRoom` Durable Object, and deploys the Worker.
+4. Copy your printed `https://aria-relay.<your-subdomain>.workers.dev` URL.
 
 ### Or Dashboard Git Import (Phone Browser)
 1. Open **https://dash.cloudflare.com/** → **Build → Compute → Workers & Pages** → **Create application**.
