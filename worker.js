@@ -796,7 +796,12 @@ export default {
         // Serve self-contained E2EE Browser Guest App on /join or browser HTML visits to /
         if (url.pathname === '/join' || (url.pathname === '/' && accept.includes('text/html'))) {
             const nonce = generateNonce();
-            const isCfPreview = url.hostname.endsWith('.preview.cloudflarepreviews.com');
+            const hostHdr = (request.headers.get('Host') || '').toLowerCase();
+            const refHdr = (request.headers.get('Referer') || '').toLowerCase();
+            const isCfPreview =
+                url.hostname.endsWith('.preview.cloudflarepreviews.com')
+                || hostHdr.endsWith('.preview.cloudflarepreviews.com')
+                || refHdr.startsWith('https://dash.cloudflare.com/');
             return new Response(renderGuestHtml(nonce), {
                 status: 200,
                 headers: buildHtmlSecurityHeaders(nonce, isCfPreview),
