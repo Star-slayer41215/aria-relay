@@ -36,12 +36,11 @@ function generateNonce() {
     return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
 }
 
-function buildHtmlSecurityHeaders(nonce) {
-    return {
+function buildHtmlSecurityHeaders(nonce, isCfPreview = false) {
+    const headers = {
         'Content-Type': 'text/html; charset=utf-8',
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
-        'X-Frame-Options': 'DENY',
         'Referrer-Policy': 'no-referrer',
         'Strict-Transport-Security': 'max-age=31536000; includeSubDomains',
         'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=(), usb=()',
@@ -55,9 +54,13 @@ function buildHtmlSecurityHeaders(nonce) {
             'connect-src wss: ws://localhost:* ws://127.0.0.1:* https:',
             "base-uri 'none'",
             "form-action 'none'",
-            "frame-ancestors 'none'",
+            isCfPreview ? 'frame-ancestors https://dash.cloudflare.com' : "frame-ancestors 'none'",
         ].join('; '),
     };
+    if (!isCfPreview) {
+        headers['X-Frame-Options'] = 'DENY';
+    }
+    return headers;
 }
 
 export class AriaRelayRoom {
@@ -793,9 +796,10 @@ export default {
         // Serve self-contained E2EE Browser Guest App on /join or browser HTML visits to /
         if (url.pathname === '/join' || (url.pathname === '/' && accept.includes('text/html'))) {
             const nonce = generateNonce();
+            const isCfPreview = url.hostname.endsWith('.preview.cloudflarepreviews.com');
             return new Response(renderGuestHtml(nonce), {
                 status: 200,
-                headers: buildHtmlSecurityHeaders(nonce),
+                headers: buildHtmlSecurityHeaders(nonce, isCfPreview),
             });
         }
         const m = url.pathname.match(/^\/relay\/([A-Za-z0-9_-]{8,64})(\/preview)?$/);
