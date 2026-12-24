@@ -109,16 +109,25 @@ export class AriaRelayRoom {
         }
 
         if (url.pathname.endsWith('/preview') && request.method === 'GET') {
-            if (!this.expiresAt || now > this.expiresAt) {
+            const hostCount = typeof this.state.getWebSockets === 'function'
+                ? this.state.getWebSockets('host').length
+                : (this.hostSocket ? 1 : 0);
+            const isClosed = this.closed || Boolean(await this.state.storage?.get?.('closed'));
+            if (isClosed || !this.expiresAt || now > this.expiresAt || hostCount === 0) {
                 return Response.json(
-                    { status: 'error', code: 'ROOM_NOT_FOUND' },
-                    { status: 404, headers: CORS_HEADERS }
+                    {
+                        status: 'error',
+                        code: isClosed ? 'ROOM_ENDED' : (hostCount === 0 && this.expiresAt && now <= this.expiresAt ? 'HOST_OFFLINE' : 'ROOM_NOT_FOUND'),
+                        hostConnected: false,
+                    },
+                    { status: isClosed || (hostCount === 0 && this.expiresAt) ? 410 : 404, headers: CORS_HEADERS }
                 );
             }
             const sockets = this.state.getWebSockets();
             return Response.json(
                 {
                     status: 'ok',
+                    hostConnected: true,
                     memberCount: sockets.length,
                     maxMembers: MAX_MEMBERS,
                     expiresAt: this.expiresAt,
@@ -145,6 +154,29 @@ export class AriaRelayRoom {
             }
         }
 
+        const isHostConn = url.searchParams.get('host') === '1';
+        if (!isHostConn) {
+            const hostCount = typeof this.state.getWebSockets === 'function'
+                ? this.state.getWebSockets('host').length
+                : (this.hostSocket ? 1 : 0);
+            const isClosed = this.closed || Boolean(await this.state.storage?.get?.('closed'));
+            if (isClosed || !this.expiresAt || now > this.expiresAt || hostCount === 0) {
+                return Response.json(
+                    { status: 'error', code: isClosed ? 'ROOM_ENDED' : 'HOST_OFFLINE', hostConnected: false },
+                    { status: 410, headers: CORS_HEADERS }
+                );
+            }
+        } else {
+            this.closed = false;
+            if (this.state.storage?.delete) {
+                try { await this.state.storage.delete('closed'); } catch { /* ignore */ }
+            }
+            if (!this.createdAt || now > this.expiresAt) {
+                this.createdAt = now;
+            }
+            await this._touchExpiry(now);
+        }
+
         const existing = this.state.getWebSockets();
         if (existing.length >= MAX_MEMBERS) {
             return Response.json(
@@ -155,12 +187,6 @@ export class AriaRelayRoom {
 
         const pair = new WebSocketPair();
         const [client, server] = Object.values(pair);
-        if (!this.createdAt || now > this.expiresAt) {
-            this.createdAt = now;
-        }
-        await this._touchExpiry(now);
-
-        const isHostConn = url.searchParams.get('host') === '1';
         this.state.acceptWebSocket(server, isHostConn ? ['host'] : []);
         if (isHostConn) this.hostSocket = server;
         return new Response(null, { status: 101, webSocket: client });
@@ -206,16 +232,48 @@ export class AriaRelayRoom {
         }
     }
 
+    async alarm() {
+        const hostCount = typeof this.state.getWebSockets === 'function'
+            ? this.state.getWebSockets('host').length
+            : (this.hostSocket ? 1 : 0);
+        if (hostCount === 0) {
+            this.closed = true;
+            this.expiresAt = 0;
+            this.lastStoredAt = 0;
+            if (this.state.storage?.put) {
+                try { await this.state.storage.put('closed', true); } catch { /* ignore */ }
+            }
+            if (this.state.storage?.delete) {
+                try { await this.state.storage.delete('expiresAt'); } catch { /* ignore */ }
+            }
+            for (const peer of this.state.getWebSockets()) {
+                try { peer.close(4000, 'room_ended'); } catch { /* ignore */ }
+            }
+        }
+    }
+
     async webSocketClose(ws, code) {
         const isHostTagged = this.hostSocket === ws || (typeof this.state.getTags === 'function' && this.state.getTags(ws)?.includes('host'));
         if (isHostTagged) {
             this.hostSocket = null;
             if (code === 4000) {
+                this.closed = true;
                 this.expiresAt = 0;
                 this.lastStoredAt = 0;
+                if (this.state.storage?.put) {
+                    try { await this.state.storage.put('closed', true); } catch { /* ignore */ }
+                }
                 if (this.state.storage?.delete) {
                     try { await this.state.storage.delete('expiresAt'); } catch { /* ignore */ }
                 }
+                for (const peer of this.state.getWebSockets()) {
+                    if (peer !== ws) {
+                        try { peer.close(4000, 'room_ended'); } catch { /* ignore */ }
+                    }
+                }
+            } else if (this.state.storage?.setAlarm) {
+                // Grace period for brief mobile/network drops before expiring the room.
+                try { await this.state.storage.setAlarm(Date.now() + 60_000); } catch { /* ignore */ }
             }
         }
         try {
@@ -1003,10 +1061,34 @@ function renderGuestHtml(nonce) {
   $('ctlPrev').onclick=()=>sendEnv({op:'playback_control',guest_id:guestId,session_token:sessionToken,action:'prev'});
   $('ctlPlay').onclick=()=>sendEnv({op:'playback_control',guest_id:guestId,session_token:sessionToken,action:state.is_playing?'pause':'play'});
   $('ctlNext').onclick=()=>sendEnv({op:'playback_control',guest_id:guestId,session_token:sessionToken,action:'next'});
-  $('ctlMute').onclick=()=>sendEnv({op:'playback_control',guest_id:guestId,session_token:sessionToken,action:'mute',muted:true});
-  $('ctlVol').onchange=e=>sendEnv({op:'playback_control',guest_id:guestId,session_token:sessionToken,action:'volume',volume:Math.max(0,Math.min(1,Number(e.target.value)/100))});
+  $('ctlMute').onclick=()=>sendEnv({op:'playback_control',guest_id:guestId,session_token:sessionToken,action:'mute',muted:!Boolean(state.muted)});
+  $('ctlVol').oninput=e=>sendEnv({op:'playback_control',guest_id:guestId,session_token:sessionToken,action:'volume',volume:Math.max(0,Math.min(1,Number(e.target.value)/100))});
 
   setInterval(()=>{const np=state.now_playing;const dur=Number(np?.duration||0);const pos=livePos();$('npClock').textContent=fmt(pos)+' / '+fmt(dur);if(dur>0)$('npBar').style.width=Math.min(100,Math.max(0,(pos/dur)*100))+'%';},500);
+
+  let joinTimeoutT=null;
+  const showExpiredState=msg=>{
+    if(joinTimeoutT){clearTimeout(joinTimeoutT);joinTimeoutT=null;}
+    if(pingT){clearInterval(pingT);pingT=null;}
+    if(ws){try{ws.close(1000,'expired');}catch{}ws=null;}
+    joined=false;setStatus('Ended','warn');
+    $('joinCard').classList.add('hide');$('roomArea').classList.add('hide');$('toggleLiveBtn').classList.add('hide');
+    $('closedText').textContent=msg||'This party room has expired or ended.';
+    $('closedBanner').classList.remove('hide');
+    $('joinBtn').textContent='Join Room';$('joinBtn').disabled=false;
+  };
+  // Preflight check on load so expired links never show the default Join form.
+  (async()=>{
+    if(!code||!secret)return;
+    try{
+      const httpBase=relayWs.replace(/^wss:\/\//i,'https://').replace(/^ws:\/\//i,'http://');
+      const ch=await hashChan(code,secret);
+      const r=await fetch(httpBase+'/relay/'+ch+'/preview');
+      if(!r.ok){showExpiredState('This party room has expired or the host has left.');return;}
+      const d=await r.json().catch(()=>null);
+      if(d&&d.hostConnected===false){showExpiredState('This party room has expired or the host has left.');}
+    }catch{}
+  })();
 
   $('joinBtn').onclick=async()=>{
     const name=$('nameInput').value.trim()||'Guest';
@@ -1018,15 +1100,24 @@ function renderGuestHtml(nonce) {
     $('openAppBtn').href=makeAppUrl();
     $('joinErr').classList.add('hide');$('joinBtn').textContent='Connecting...';$('joinBtn').disabled=true;
     if(pingT){clearInterval(pingT);pingT=null;}
+    if(joinTimeoutT){clearTimeout(joinTimeoutT);joinTimeoutT=null;}
     if(ws){try{ws.close(1000,'reconnect');}catch{}ws=null;}
     key=await deriveKey(code,secret);
     const chan=await hashChan(code,secret);
+    const httpBase=relayWs.replace(/^wss:\/\//i,'https://').replace(/^ws:\/\//i,'http://');
+    try{
+      const pre=await fetch(httpBase+'/relay/'+chan+'/preview');
+      if(!pre.ok){showExpiredState('This party room has expired or the host has left.');return;}
+      const pd=await pre.json().catch(()=>null);
+      if(pd&&pd.hostConnected===false){showExpiredState('This party room has expired or the host has left.');return;}
+    }catch{}
     ws=new WebSocket(relayWs+'/relay/'+chan);
     const currentWs=ws;
     ws.onopen=()=>{
       if(ws!==currentWs)return;
-      setStatus('Live · '+code,'');
+      setStatus('Connecting…','warn');
       pingT=setInterval(()=>{if(ws&&ws.readyState===1)try{ws.send('ping');}catch{}},45000);
+      joinTimeoutT=setTimeout(()=>{if(!joined)showExpiredState('No response from host — this party room has expired.');},8000);
       sendEnv({op:'join_request',guest_id:guestId,device_id:guestId,guest_name:name,pin});
       sendEnv({op:'state_pull'});
     };
@@ -1075,10 +1166,14 @@ function renderGuestHtml(nonce) {
         }
         if(m.op==='room_closed'){clearRoomState(m.reason||'Host ended this Listen Hub session.',false);return;}
         if(m.op==='state_sync'&&m.state){
+          if(joinTimeoutT){clearTimeout(joinTimeoutT);joinTimeoutT=null;}
           if(m.state.is_enabled===false){clearRoomState('Host ended this Listen Hub session.',false);return;}
+          setStatus('Live · '+code,'');
           const nextRole=(Array.isArray(m.state.co_djs)&&m.state.co_djs.includes(guestId))?'co_dj':(Array.isArray(m.state.guests)?(m.state.guests.find(g=>g.guest_id===guestId)?.role||'guest'):'guest');
           myRole=nextRole;
-          state={...state,...m.state,is_playing:Boolean(m.state.now_playing?.is_playing),position_sec:Number(m.state.now_playing?.position||0),pos_ts:Number(m.state.now_playing?.position_ts||Date.now())};
+          const prevNp=state.now_playing;
+          state={...state,...m.state,now_playing:(m.state.now_playing!==undefined?m.state.now_playing:prevNp),is_playing:Boolean((m.state.now_playing!==undefined?m.state.now_playing:prevNp)?.is_playing),position_sec:Number((m.state.now_playing!==undefined?m.state.now_playing:prevNp)?.position||0),pos_ts:Number((m.state.now_playing!==undefined?m.state.now_playing:prevNp)?.position_ts||Date.now())};
+          if(typeof m.state.volume==='number'&&document.activeElement!==$('ctlVol'))$('ctlVol').value=String(Math.round(m.state.volume*100));
           renderNowPlaying();renderRoleUI();renderQueue();if(catalog.length||activeTab==='library')renderCatalog();
           return;
         }
@@ -1103,7 +1198,7 @@ function renderGuestHtml(nonce) {
         }
       }catch{}
     };
-    ws.onclose=()=>{if(ws!==currentWs)return;if(pingT){clearInterval(pingT);pingT=null;}if(joined)setStatus('Reconnecting','warn');$('joinBtn').textContent='Reconnect';$('joinBtn').disabled=false;};
+    ws.onclose=ev=>{if(ws!==currentWs)return;if(pingT){clearInterval(pingT);pingT=null;}if(joinTimeoutT){clearTimeout(joinTimeoutT);joinTimeoutT=null;}if(ev&&ev.code===4000){showExpiredState('Host ended this Listen Hub session.');return;}if(joined)setStatus('Reconnecting','warn');$('joinBtn').textContent='Reconnect';$('joinBtn').disabled=false;};
     ws.onerror=()=>{if(ws!==currentWs)return;$('joinErr').textContent='Could not connect to relay room.';$('joinErr').classList.remove('hide');$('joinBtn').textContent='Join Room';$('joinBtn').disabled=false;};
   };
 })();
