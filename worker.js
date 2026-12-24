@@ -651,7 +651,10 @@ function renderGuestHtml(nonce) {
     manualYtMode=Boolean(isManual);
     activeYtId=clean;lastYtTime=Number(startSec||0);lastYtTimeAt=Date.now();lastSyncSeekAt=Date.now();lastPlaySent=null;
     $('ytWrap').classList.remove('hide');
-    $('ytFrame').src='https://www.youtube-nocookie.com/embed/'+clean+'?enablejsapi=1&autoplay=1&playsinline=1&controls=1&rel=0&start='+Math.max(0,Math.floor(startSec||0));
+    const safeOrigin=encodeURIComponent(location.origin||'https://www.youtube-nocookie.com');
+    const fr=$('ytFrame');
+    fr.onload=()=>{try{fr.contentWindow?.postMessage(JSON.stringify({event:'listening',id:'aria_yt'}),'https://www.youtube-nocookie.com');}catch{}};
+    fr.src='https://www.youtube-nocookie.com/embed/'+clean+'?enablejsapi=1&autoplay=1&playsinline=1&controls=1&rel=0&origin='+safeOrigin+'&start='+Math.max(0,Math.floor(startSec||0));
     $('unlockAudioBtn').classList.remove('hide');
     $('resyncLiveBtn').classList.toggle('hide',!liveOn&&!manualYtMode);
     $('liveSyncHint').textContent=isManual?('Playing independently: '+String(label||'Track')):('Synced to host at '+fmt(startSec||0));
@@ -971,7 +974,7 @@ function renderGuestHtml(nonce) {
   document.addEventListener('click',e=>{if(!rxPop.contains(e.target)&&e.target!==$('rxMoreBtn'))rxPop.classList.add('hide');});
   $('playNpYtBtn').onclick=()=>playTrackOnYt(state.now_playing,true);
   $('resyncLiveBtn').onclick=()=>{manualYtMode=false;liveOn=true;activeYtTrackKey='';$('toggleLiveBtn').classList.add('btn-live-on');$('toggleLiveBtn').textContent='Live: On';renderNowPlaying();};
-  $('closeYtBtn').onclick=()=>{manualYtMode=false;activeYtId='';activeYtTrackKey='';$('ytFrame').src='about:blank';$('ytWrap').classList.add('hide');$('unlockAudioBtn').classList.add('hide');};
+  $('closeYtBtn').onclick=()=>{manualYtMode=false;activeYtId='';activeYtTrackKey='';lastPlaySent=null;$('ytFrame').src='about:blank';$('ytWrap').classList.add('hide');$('unlockAudioBtn').classList.add('hide');};
   $('toggleLiveBtn').onclick=()=>{manualYtMode=false;liveOn=!liveOn;$('toggleLiveBtn').classList.toggle('btn-live-on',liveOn);$('toggleLiveBtn').textContent=liveOn?'Live: On':'Listen Live';if(!liveOn){activeYtId='';activeYtTrackKey='';$('ytFrame').src='about:blank';$('ytWrap').classList.add('hide');$('unlockAudioBtn').classList.add('hide');$('resyncLiveBtn').classList.add('hide');}else renderNowPlaying();};
   $('unlockAudioBtn').onclick=()=>{syncYt('unMute');syncYt('playVideo');$('unlockAudioBtn').classList.add('hide');};
   $('reconnectBtn').onclick=()=>{$('closedBanner').classList.add('hide');$('joinCard').classList.remove('hide');$('roomArea').classList.add('hide');$('joinBtn').disabled=false;$('joinBtn').textContent='Join Room';};
@@ -1058,7 +1061,16 @@ function renderGuestHtml(nonce) {
           if(typeof m.position==='number')state.position_sec=m.position;
           state.pos_ts=Number(m.position_ts||Date.now());
           if(m.title&&(!state.now_playing||m.title!==prevTitle)){
-            state.now_playing={title:String(m.title),artist:String(m.artist||''),youtube_id:safeYtId(m.youtube_id),duration:Number(m.duration||0)};
+            const sameSong=Boolean(m.song_uid&&state.now_playing?.song_uid===m.song_uid);
+            state.now_playing={
+              ...(sameSong?state.now_playing:{}),
+              song_uid:String(m.song_uid||(sameSong?state.now_playing?.song_uid:'')||''),
+              art_url:m.art_url||m.artwork_url||(sameSong?state.now_playing?.art_url:'')||'',
+              title:String(m.title),
+              artist:String(m.artist||''),
+              youtube_id:safeYtId(m.youtube_id),
+              duration:Number(m.duration||0),
+            };
           }else if(m.youtube_id&&state.now_playing){state.now_playing.youtube_id=safeYtId(m.youtube_id);}
           renderNowPlaying();
         }
