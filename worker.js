@@ -71,6 +71,7 @@ export class AriaRelayRoom {
         this.createdAt = 0;
         this.expiresAt = 0;
         this.lastStoredAt = 0;
+        this.hostSocket = null;
         this.rateBuckets = new WeakMap();
         // Zero-cost edge ping/pong keep-alive: answers without waking DO from hibernation.
         if (typeof this.state.setWebSocketAutoResponse === 'function' && typeof WebSocketRequestResponsePair === 'function') {
@@ -159,7 +160,9 @@ export class AriaRelayRoom {
         }
         await this._touchExpiry(now);
 
-        this.state.acceptWebSocket(server);
+        const isHostConn = url.searchParams.get('host') === '1';
+        this.state.acceptWebSocket(server, isHostConn ? ['host'] : []);
+        if (isHostConn) this.hostSocket = server;
         return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -203,7 +206,18 @@ export class AriaRelayRoom {
         }
     }
 
-    async webSocketClose(ws) {
+    async webSocketClose(ws, code) {
+        const isHostTagged = this.hostSocket === ws || (typeof this.state.getTags === 'function' && this.state.getTags(ws)?.includes('host'));
+        if (isHostTagged) {
+            this.hostSocket = null;
+            if (code === 4000) {
+                this.expiresAt = 0;
+                this.lastStoredAt = 0;
+                if (this.state.storage?.delete) {
+                    try { await this.state.storage.delete('expiresAt'); } catch { /* ignore */ }
+                }
+            }
+        }
         try {
             ws.close(1000, 'closed');
         } catch {
@@ -365,6 +379,10 @@ function renderGuestHtml(nonce) {
     <div id="closedBanner" class="banner hide" role="alert">
       <span id="closedText">Host ended this Listen Hub session.</span>
       <button id="reconnectBtn" class="btn btn-sm" type="button">Rejoin</button>
+    </div>
+    <div id="codjBanner" class="banner hide" role="status" style="background:rgba(46,233,107,.14);border-color:rgba(46,233,107,.38);color:#d7ffe3">
+      <span><strong>Co-DJ Active</strong> — playback controls, request approvals, and guest admits are unlocked.</span>
+      <button id="codjBannerDismiss" class="btn btn-sm" type="button">Got it</button>
     </div>
 
     <div id="joinCard" class="join-wrap card col">
@@ -693,10 +711,12 @@ function renderGuestHtml(nonce) {
   function renderRoleUI(){
     const codj=isCoDj();
     $('roleBadge').classList.toggle('hide',!codj);
+    if(!codj)$('codjBanner').classList.add('hide');
     $('codjControls').classList.toggle('hide',!canControlTransport());
     renderPeople();
     renderQueue();
   }
+  $('codjBannerDismiss').onclick=()=>$('codjBanner').classList.add('hide');
 
   function renderNowPlaying(){
     const np=state.now_playing;
@@ -1023,8 +1043,15 @@ function renderGuestHtml(nonce) {
         if(m.op==='rpc_response'&&m.rpc_id&&pending.has(m.rpc_id)){pending.get(m.rpc_id)(m.data??null);pending.delete(m.rpc_id);return;}
         if(m.op==='reaction'&&m.emoji){burst(m.emoji,m.guest_name);return;}
         if(m.op==='role_changed'&&String(m.target_guest_id||'')===guestId){
+          const prevRole=myRole;
           myRole=String(m.role||'guest');
-          showToast(myRole==='co_dj'?'You were promoted to Co-DJ!':'You are now a Listener');
+          if(myRole==='co_dj'&&prevRole!=='co_dj'){
+            $('codjBanner').classList.remove('hide');
+            try{navigator.vibrate&&navigator.vibrate([18,40,28]);}catch{}
+          }else if(myRole!=='co_dj'){
+            $('codjBanner').classList.add('hide');
+          }
+          showToast(myRole==='co_dj'?'You were promoted to Co-DJ! Controls unlocked.':'You are now a Listener');
           renderRoleUI();sendEnv({op:'state_pull'});return;
         }
         if(m.op==='join_result'&&String(m.guest_id||'')===guestId){
