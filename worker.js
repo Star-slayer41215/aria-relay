@@ -1081,7 +1081,7 @@ function renderGuestHtml(nonce) {
   (async()=>{
     if(!code||!secret)return;
     try{
-      const httpBase=relayWs.replace(/^wss:\/\//i,'https://').replace(/^ws:\/\//i,'http://');
+      const httpBase=relayWs.replace(/^wss:\\/\\//i,'https://').replace(/^ws:\\/\\//i,'http://');
       const ch=await hashChan(code,secret);
       const r=await fetch(httpBase+'/relay/'+ch+'/preview');
       if(!r.ok){showExpiredState('This party room has expired or the host has left.');return;}
@@ -1104,7 +1104,7 @@ function renderGuestHtml(nonce) {
     if(ws){try{ws.close(1000,'reconnect');}catch{}ws=null;}
     key=await deriveKey(code,secret);
     const chan=await hashChan(code,secret);
-    const httpBase=relayWs.replace(/^wss:\/\//i,'https://').replace(/^ws:\/\//i,'http://');
+    const httpBase=relayWs.replace(/^wss:\\/\\//i,'https://').replace(/^ws:\\/\\//i,'http://');
     try{
       const pre=await fetch(httpBase+'/relay/'+chan+'/preview');
       if(!pre.ok){showExpiredState('This party room has expired or the host has left.');return;}
